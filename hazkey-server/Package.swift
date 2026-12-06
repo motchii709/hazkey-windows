@@ -3,6 +3,15 @@
 
 import PackageDescription
 
+#if os(Windows)
+// lld-link on Windows does not understand -rpath; libllama is not used there.
+let linkerSettings: [LinkerSetting] = []
+#else
+let linkerSettings: [LinkerSetting] = [
+    .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "$ORIGIN/libllama"])
+]
+#endif
+
 let package = Package(
     name: "hazkey-server",
     products: [
@@ -40,9 +49,7 @@ let package = Package(
                 .product(name: "SwiftProtobuf", package: "swift-protobuf"),
             ],
             swiftSettings: [.interoperabilityMode(.Cxx)],
-            linkerSettings: [
-                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "$ORIGIN/libllama"])
-            ],
+            linkerSettings: linkerSettings,
         ),
         .testTarget(
             name: "hazkey-server-tests",

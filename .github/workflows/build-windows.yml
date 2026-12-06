@@ -40,6 +40,7 @@ jobs:
           cmake -S windows-build -B D:\hazkey-build -G "Visual Studio 17 2022" -A x64 `
             -DCMAKE_BUILD_TYPE=Release `
             -DHAZKEY_SERVER_ENABLE_ZENZAI=OFF `
+            -DHAZKEY_SERVER_STATIC_SWIFT_STDLIB=OFF `
             -DHAZKEY_SERVER_INSTALL_DICTIONARY=OFF `
             -DCMAKE_INSTALL_PREFIX=D:\hazkey-install
 
@@ -50,6 +51,10 @@ jobs:
       - name: Install
         shell: pwsh
         run: cmake --install D:\hazkey-build --config Release
+
+      - name: Smoke test (server protocol)
+        shell: pwsh
+        run: .\windows-build\smoke-test.ps1 -Executable D:\hazkey-install\bin\hazkey-server.exe
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

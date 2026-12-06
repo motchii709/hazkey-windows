@@ -1,0 +1,53 @@
+name: Build (Windows)
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    name: swift server / windows
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Swift toolchain
+        shell: pwsh
+        run: |
+          winget install --id Swift.Toolchain -e --accept-source-agreements --accept-package-agreements
+          $roots = @(
+            "$env:ProgramFiles\Swift\Toolchains",
+            "${env:ProgramFiles(x86)}\Swift\Toolchains",
+            "$env:LOCALAPPDATA\Programs\Swift\Toolchains"
+          )
+          $swift = $null
+          foreach ($root in $roots) {
+            if (Test-Path $root) {
+              $swift = Get-ChildItem -Path $root -Recurse -Filter swift.exe -File -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($swift) { break }
+            }
+          }
+          if (-not $swift) { throw "swift.exe not found" }
+          "Swift: $($swift.FullName)"
+          Add-Content -Path $env:GITHUB_PATH -Value $swift.Directory.FullName
+          swift --version
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -S windows-build -B build-server -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DHAZKEY_SERVER_ENABLE_ZENZAI=OFF `
+            -DHAZKEY_SERVER_INSTALL_DICTIONARY=OFF `
+            -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}\install"
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build-server --config Release

@@ -12,6 +12,11 @@ Hazkey input method for fcitx5
 
 [https://hazkey.hiira.dev/docs](https://hazkey.hiira.dev/docs)
 
+## Windows 移植版
+
+Windows では fcitx5 の代わりに TSF 上で動作するネイティブ IME (`hazkey.dll`) を提供しています。
+詳細は [README-Windows.md](./README-Windows.md) を参照してください。
+
 ## インストール
 
 [インストールガイド](https://hazkey.hiira.dev/docs/install)

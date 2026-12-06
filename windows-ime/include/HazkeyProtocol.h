@@ -54,6 +54,8 @@ struct Response {
     CandidatesResult candidates;
     bool hasTextWithCursor = false;
     TextWithCursor textWithCursor;
+    bool hasInputMode = false;
+    bool inputModeIsDirect = false;
 };
 
 Response decodeResponse(const std::string& bytes);

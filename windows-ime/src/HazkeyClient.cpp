@@ -3,8 +3,12 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <cwchar>
+#include <cwctype>
 #include <thread>
 
 #pragma comment(lib, "Ws2_32.lib")
@@ -108,6 +112,7 @@ bool HazkeyClient::connectToServer() {
     if (portPath.empty()) return false;
 
     std::wstring portText;
+    bool serverStartAttempted = false;
     for (int attempt = 0; attempt < 20; ++attempt) {
         FILE* file = _wfopen(portPath.c_str(), L"rt");
         if (file) {
@@ -122,13 +127,26 @@ bool HazkeyClient::connectToServer() {
             fclose(file);
         }
         if (!portText.empty()) break;
-        startServer();
+        // Launch the server at most once per connect attempt; repeated
+        // CreateProcess calls just spawn duplicate servers.
+        if (!serverStartAttempted) {
+            startServer();
+            serverStartAttempted = true;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(150));
     }
     if (portText.empty()) return false;
 
-    int port = std::stoi(portText);
-    if (port <= 0 || port > 65535) return false;
+    // Parse defensively: a corrupt or partially written port file must not
+    // crash the TSF keyboard thread (std::stoi would throw).
+    errno = 0;
+    wchar_t* end = nullptr;
+    long parsedPort = std::wcstol(portText.c_str(), &end, 10);
+    if (errno != 0 || end == portText.c_str()) return false;
+    while (end && std::iswspace(*end)) ++end;
+    if (!end || *end != L'\0') return false;
+    if (parsedPort <= 0 || parsedPort > 65535) return false;
+    int port = static_cast<int>(parsedPort);
 
     SOCKET socket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (socket == INVALID_SOCKET) return false;
@@ -164,31 +182,38 @@ bool HazkeyClient::transact(const std::string& request, Response& response) {
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (!ensureConnected()) {
             reset();
+            // Nothing was transmitted, so resending is safe.
             continue;
         }
 
         uint32_t length = htonl(static_cast<uint32_t>(request.size()));
+        // A failed sendAll leaves at most a partial frame, which the server
+        // discards when the socket is reset, so retrying on a fresh
+        // connection cannot duplicate the request.
         if (!sendAll(socket_, reinterpret_cast<const char*>(&length), sizeof(length)) ||
             !sendAll(socket_, request.data(), request.size())) {
             reset();
             continue;
         }
 
+        // The request was fully transmitted. Requests such as InputChar,
+        // DeleteLeft and PrefixComplete are not idempotent, so a retry after
+        // a mid-transaction timeout could duplicate input; fail instead.
         uint32_t responseLength = 0;
         if (!recvAll(socket_, reinterpret_cast<char*>(&responseLength), sizeof(responseLength))) {
             reset();
-            continue;
+            return false;
         }
         responseLength = ntohl(responseLength);
         if (responseLength == 0 || responseLength > kMaxResponseSize) {
             reset();
-            continue;
+            return false;
         }
 
         std::string bytes(responseLength, '\0');
         if (!recvAll(socket_, bytes.data(), bytes.size())) {
             reset();
-            continue;
+            return false;
         }
         response = decodeResponse(bytes);
         return true;

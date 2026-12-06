@@ -1,0 +1,206 @@
+#include "HazkeyClient.h"
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
+#include <chrono>
+#include <cstdio>
+#include <thread>
+
+#pragma comment(lib, "Ws2_32.lib")
+
+namespace hazkey_win {
+namespace {
+
+constexpr int kMaxResponseSize = 2 * 1024 * 1024;
+
+bool sendAll(SOCKET socket, const char* data, size_t length) {
+    size_t sent = 0;
+    while (sent < length) {
+        int result = send(socket, data + sent, static_cast<int>(length - sent), 0);
+        if (result == SOCKET_ERROR) return false;
+        sent += static_cast<size_t>(result);
+    }
+    return true;
+}
+
+bool recvAll(SOCKET socket, char* data, size_t length) {
+    size_t received = 0;
+    while (received < length) {
+        int result = recv(socket, data + received, static_cast<int>(length - received), 0);
+        if (result == SOCKET_ERROR || result == 0) return false;
+        received += static_cast<size_t>(result);
+    }
+    return true;
+}
+
+std::wstring registryString(HKEY root, const wchar_t* key, const wchar_t* value) {
+    HKEY handle = nullptr;
+    if (RegOpenKeyExW(root, key, 0, KEY_READ, &handle) != ERROR_SUCCESS) return {};
+    wchar_t buffer[MAX_PATH * 2] = {};
+    DWORD size = sizeof(buffer);
+    DWORD type = REG_SZ;
+    std::wstring result;
+    if (RegQueryValueExW(handle, value, nullptr, &type,
+                         reinterpret_cast<LPBYTE>(buffer), &size) == ERROR_SUCCESS && type == REG_SZ) {
+        result.assign(buffer, size / sizeof(wchar_t));
+        if (!result.empty() && result.back() == L'\0') result.pop_back();
+    }
+    RegCloseKey(handle);
+    return result;
+}
+
+}  // namespace
+
+HazkeyClient& HazkeyClient::instance() {
+    static HazkeyClient client;
+    return client;
+}
+
+std::wstring HazkeyClient::portFilePath() {
+    wchar_t buffer[MAX_PATH] = {};
+    DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", buffer, MAX_PATH);
+    std::wstring root;
+    if (length > 0 && length < MAX_PATH) root = buffer;
+    else {
+        length = GetEnvironmentVariableW(L"TEMP", buffer, MAX_PATH);
+        if (length > 0 && length < MAX_PATH) root = buffer;
+    }
+    if (root.empty()) return {};
+    return root + L"\\hazkey\\runtime\\hazkey-server.port";
+}
+
+std::wstring HazkeyClient::serverExecutablePath() {
+    std::wstring configured = registryString(HKEY_CURRENT_USER,
+                                              L"Software\\Hazkey", L"ServerPath");
+    if (!configured.empty()) return configured;
+
+    HMODULE module = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&HazkeyClient::instance), &module);
+    wchar_t modulePath[MAX_PATH] = {};
+    if (module && GetModuleFileNameW(module, modulePath, MAX_PATH) > 0) {
+        std::wstring path(modulePath);
+        size_t slash = path.find_last_of(L"\\/");
+        if (slash != std::wstring::npos) {
+            return path.substr(0, slash + 1) + L"hazkey-server.exe";
+        }
+    }
+    return L"hazkey-server.exe";
+}
+
+void HazkeyClient::startServer() {
+    std::wstring executable = serverExecutablePath();
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process = {};
+    std::wstring command = L"\"" + executable + L"\"";
+    if (CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE,
+                       CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) {
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+}
+
+bool HazkeyClient::connectToServer() {
+    std::wstring portPath = portFilePath();
+    if (portPath.empty()) return false;
+
+    std::wstring portText;
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        FILE* file = _wfopen(portPath.c_str(), L"rt");
+        if (file) {
+            wchar_t buffer[32] = {};
+            if (fgetws(buffer, 32, file)) {
+                portText = buffer;
+                while (!portText.empty() &&
+                       (portText.back() == L'\n' || portText.back() == L'\r')) {
+                    portText.pop_back();
+                }
+            }
+            fclose(file);
+        }
+        if (!portText.empty()) break;
+        startServer();
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    }
+    if (portText.empty()) return false;
+
+    int port = std::stoi(portText);
+    if (port <= 0 || port > 65535) return false;
+
+    SOCKET socket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (socket == INVALID_SOCKET) return false;
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(static_cast<u_short>(port));
+    address.sin_addr.s_addr = inet_addr("127.0.0.1");
+    if (::connect(socket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == SOCKET_ERROR) {
+        closesocket(socket);
+        return false;
+    }
+
+    int timeout = 5000;
+    setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+    setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+
+    socket_ = socket;
+    return true;
+}
+
+bool HazkeyClient::ensureConnected() {
+    if (socket_ != INVALID_SOCKET) return true;
+    if (!wsaStarted_) {
+        WSADATA data = {};
+        if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return false;
+        wsaStarted_ = true;
+    }
+    return connectToServer();
+}
+
+bool HazkeyClient::transact(const std::string& request, Response& response) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (!ensureConnected()) {
+            reset();
+            continue;
+        }
+
+        uint32_t length = htonl(static_cast<uint32_t>(request.size()));
+        if (!sendAll(socket_, reinterpret_cast<const char*>(&length), sizeof(length)) ||
+            !sendAll(socket_, request.data(), request.size())) {
+            reset();
+            continue;
+        }
+
+        uint32_t responseLength = 0;
+        if (!recvAll(socket_, reinterpret_cast<char*>(&responseLength), sizeof(responseLength))) {
+            reset();
+            continue;
+        }
+        responseLength = ntohl(responseLength);
+        if (responseLength == 0 || responseLength > kMaxResponseSize) {
+            reset();
+            continue;
+        }
+
+        std::string bytes(responseLength, '\0');
+        if (!recvAll(socket_, bytes.data(), bytes.size())) {
+            reset();
+            continue;
+        }
+        response = decodeResponse(bytes);
+        return true;
+    }
+    return false;
+}
+
+void HazkeyClient::reset() {
+    if (socket_ != INVALID_SOCKET) {
+        closesocket(socket_);
+        socket_ = INVALID_SOCKET;
+    }
+}
+
+}  // namespace hazkey_win

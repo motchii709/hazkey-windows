@@ -28,15 +28,30 @@ jobs:
           update-sdk-modules: true
           cache: true
 
+      - name: Enable long paths for SwiftPM checkouts
+        shell: pwsh
+        run: |
+          reg add "HKLM\SYSTEM\CurrentControlSet\Control\FileSystem" /v LongPathsEnabled /t REG_DWORD /d 1 /f
+          git config --system core.longpaths true
+
       - name: Configure
         shell: pwsh
         run: |
-          cmake -S windows-build -B build-server -G "Visual Studio 17 2022" -A x64 `
+          cmake -S windows-build -B D:\hazkey-build -G "Visual Studio 17 2022" -A x64 `
             -DCMAKE_BUILD_TYPE=Release `
             -DHAZKEY_SERVER_ENABLE_ZENZAI=OFF `
             -DHAZKEY_SERVER_INSTALL_DICTIONARY=OFF `
-            -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}\install"
+            -DCMAKE_INSTALL_PREFIX=D:\hazkey-install
 
       - name: Build
         shell: pwsh
-        run: cmake --build build-server --config Release
+        run: cmake --build D:\hazkey-build --config Release
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hazkey-windows-${{ github.sha }}
+          if-no-files-found: warn
+          path: |
+            D:\hazkey-build\hazkey-server\swift-build\release\hazkey-server.exe
+            D:\hazkey-build\windows-ime\Release\hazkey.dll

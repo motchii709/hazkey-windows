@@ -336,53 +336,19 @@ class HazkeyServerConfig {
     }
 
     static func getConfigDirectory() -> URL {
-        if let xdgConfigHome = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"],
-            !xdgConfigHome.isEmpty
-        {
-            return URL(fileURLWithPath: xdgConfigHome).appendingPathComponent("hazkey")
-        }
-
-        // Fallback to ~/.config/hazkey
-        let homeDir = FileManager.default.homeDirectoryForCurrentUser
-        return homeDir.appendingPathComponent(".config").appendingPathComponent("hazkey")
+        return HazkeyPlatform.configDirectory()
     }
 
     static func getDataDirectory() -> URL {
-        if let xdgDataHome = ProcessInfo.processInfo.environment["XDG_DATA_HOME"],
-            !xdgDataHome.isEmpty
-        {
-            return URL(fileURLWithPath: xdgDataHome).appendingPathComponent("hazkey")
-        }
-
-        // Fallback to ~/.local/share/hazkey
-        let homeDir = FileManager.default.homeDirectoryForCurrentUser
-        return homeDir.appendingPathComponent(".local").appendingPathComponent("share")
-            .appendingPathComponent("hazkey")
+        return HazkeyPlatform.dataDirectory()
     }
 
     static func getStateDirectory() -> URL {
-        if let xdgStateHome = ProcessInfo.processInfo.environment["XDG_STATE_HOME"],
-            !xdgStateHome.isEmpty
-        {
-            return URL(fileURLWithPath: xdgStateHome).appendingPathComponent("hazkey")
-        }
-
-        // Fallback to ~/.local/state/hazkey
-        let homeDir = FileManager.default.homeDirectoryForCurrentUser
-        return homeDir.appendingPathComponent(".local").appendingPathComponent("state")
-            .appendingPathComponent("hazkey")
+        return HazkeyPlatform.stateDirectory()
     }
 
     static func getCacheDirectory() -> URL {
-        if let xdgCacheHome = ProcessInfo.processInfo.environment["XDG_CACHE_HOME"],
-            !xdgCacheHome.isEmpty
-        {
-            return URL(fileURLWithPath: xdgCacheHome).appendingPathComponent("hazkey")
-        }
-
-        // Fallback to ~/.cache/hazkey
-        let homeDir = FileManager.default.homeDirectoryForCurrentUser
-        return homeDir.appendingPathComponent(".cache").appendingPathComponent("hazkey")
+        return HazkeyPlatform.cacheDirectory()
     }
 
     func genZenzaiMode(leftContext: String)

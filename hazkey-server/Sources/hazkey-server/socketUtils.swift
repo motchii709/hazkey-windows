@@ -1,5 +1,9 @@
 import Foundation
 
+#if os(Windows)
+import WinSDK
+#endif
+
 enum SocketError: Error {
     case pollFailed(Int32)
     case clientDisconnected(String)
@@ -10,6 +14,30 @@ enum SocketError: Error {
     case incompleteWrite(String)
 }
 
+private func isWouldBlock(_ error: Int32) -> Bool {
+    #if os(Windows)
+    return error == WSAEWOULDBLOCK
+    #else
+    return error == EAGAIN || error == EWOULDBLOCK
+    #endif
+}
+
+private func lastSocketError() -> Int32 {
+    #if os(Windows)
+    return Int32(WSAGetLastError())
+    #else
+    return errno
+    #endif
+}
+
+private func waitShort() {
+    #if os(Windows)
+    Thread.sleep(forTimeInterval: 0.01)
+    #else
+    usleep(10_000)
+    #endif
+}
+
 func readData(from fd: Int32, count: Int) throws -> Data {
     var buffer = Data(count: count)
     var bytesRead = 0
@@ -18,19 +46,25 @@ func readData(from fd: Int32, count: Int) throws -> Data {
         let baseAddress = bufPtr.baseAddress!.assumingMemoryBound(to: UInt8.self)
 
         while bytesRead < count {
+            #if os(Windows)
+            let socket = SOCKET(bitPattern: UInt(fd))
+            let n = recv(socket, baseAddress.advanced(by: bytesRead), Int32(count - bytesRead), 0)
+            #else
             let n = read(fd, baseAddress.advanced(by: bytesRead), count - bytesRead)
+            #endif
 
             if n < 0 {
-                if errno == EAGAIN || errno == EWOULDBLOCK {
-                    usleep(10_000)
+                let error = lastSocketError()
+                if isWouldBlock(error) {
+                    waitShort()
                     continue
                 }
-                throw SocketError.readFailed("Read failed", errno)
+                throw SocketError.readFailed("Read failed", error)
             }
             if n == 0 {
                 throw SocketError.clientDisconnected("Client disconnected while reading")
             }
-            bytesRead += n
+            bytesRead += Int(n)
         }
     }
 
@@ -48,19 +82,25 @@ func writeData(to fd: Int32, data: Data) throws {
         let baseAddress = bufPtr.baseAddress!.assumingMemoryBound(to: UInt8.self)
 
         while bytesWritten < data.count {
+            #if os(Windows)
+            let socket = SOCKET(bitPattern: UInt(fd))
+            let n = send(socket, baseAddress.advanced(by: bytesWritten), Int32(data.count - bytesWritten), 0)
+            #else
             let n = write(fd, baseAddress.advanced(by: bytesWritten), data.count - bytesWritten)
+            #endif
 
             if n < 0 {
-                if errno == EAGAIN || errno == EWOULDBLOCK {
-                    usleep(10_000)
+                let error = lastSocketError()
+                if isWouldBlock(error) {
+                    waitShort()
                     continue
                 }
-                throw SocketError.writeFailed("Write failed", errno)
+                throw SocketError.writeFailed("Write failed", error)
             }
             if n == 0 {
                 throw SocketError.clientDisconnected("Client disconnected while writing")
             }
-            bytesWritten += n
+            bytesWritten += Int(n)
         }
     }
 

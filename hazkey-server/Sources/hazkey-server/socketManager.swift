@@ -1,5 +1,7 @@
 import Foundation
 
+#if !os(Windows)
+
 protocol SocketManagerDelegate: AnyObject {
     func socketManager(_ manager: SocketManager, didReceiveData data: Data, from clientFd: Int32)
         -> Data
@@ -276,3 +278,212 @@ class SocketManager {
         unlink(socketPath)
     }
 }
+
+#else  // os(Windows)
+
+import WinSDK
+
+/// Windows 版: AF_UNIX の代わりに 127.0.0.1 の TCP を使い、
+/// 割り当てられたポート番号をファイルに書いてクライアントに渡す。
+/// フレーム形式 (4 byte big-endian length + payload) は POSIX 版と同一。
+class SocketManager {
+    weak var delegate: SocketManagerDelegate?
+
+    private var continueServing = true
+    private var serverFd: Int32 = -1
+    private var currentClientFd: Int32 = -1
+    private let socketPath: String
+    private var wsaInitialized = false
+
+    private let maxMessageSize: UInt32 = 1024 * 1024
+
+    init(socketPath: String) {
+        self.socketPath = socketPath
+    }
+
+    deinit {
+        closeSocket()
+    }
+
+    private func lastError() -> Int32 {
+        Int32(WSAGetLastError())
+    }
+
+    private func socketError(_ message: String) -> SocketError {
+        SocketError.readFailed(message, lastError())
+    }
+
+    private func asSocket(_ fd: Int32) -> SOCKET {
+        SOCKET(bitPattern: UInt(fd))
+    }
+
+    private func asFd(_ socket: SOCKET) -> Int32 {
+        Int32(bitPattern: UInt(socket))
+    }
+
+    func setupSocket() throws {
+        var wsaData = WSADATA()
+        guard WSAStartup(0x0202, &wsaData) == 0 else {
+            throw socketError("WSAStartup failed")
+        }
+        wsaInitialized = true
+
+        let rawSocket = socket(AF_INET, Int32(SOCK_STREAM.rawValue), IPPROTO_TCP)
+        serverFd = asFd(rawSocket)
+        guard serverFd != -1 else {
+            throw socketError("Failed to create socket")
+        }
+
+        var addr = sockaddr_in()
+        addr.sin_family = ADDRESS_FAMILY(AF_INET)
+        addr.sin_port = 0  // ephemeral
+        withUnsafeMutableBytes(of: &addr.sin_addr) { buffer in
+            buffer.copyBytes(from: [127, 0, 0, 1])
+        }
+
+        let bindResult = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(asSocket(serverFd), $0, Int32(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindResult == 0 else {
+            throw socketError("Failed to bind socket")
+        }
+
+        var boundAddr = sockaddr_in()
+        var addrLen = Int32(MemoryLayout<sockaddr_in>.size)
+        let nameResult = withUnsafeMutablePointer(to: &boundAddr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(asSocket(serverFd), $0, &addrLen)
+            }
+        }
+        guard nameResult == 0 else {
+            throw socketError("getsockname failed")
+        }
+        let port = UInt16(bigEndian: boundAddr.sin_port)
+        try String(port).write(toFile: socketPath, encoding: .utf8)
+        NSLog("hazkey-server listening on 127.0.0.1:\(port)")
+
+        guard listen(asSocket(serverFd), 10) == 0 else {
+            throw socketError("Failed to listen")
+        }
+
+        var nonBlocking: u_long = 1
+        if ioctlsocket(asSocket(serverFd), CLong(FIONBIO), &nonBlocking) == SOCKET_ERROR {
+            NSLog("ioctlsocket() failed: \(lastError())")
+        }
+    }
+
+    func startListening() {
+        while continueServing {
+            var fds: [WSAPOLLFD] = []
+            fds.append(WSAPOLLFD(
+                fd: asSocket(serverFd), events: Int16(POLLIN), revents: 0))
+            if currentClientFd != -1 {
+                fds.append(WSAPOLLFD(
+                    fd: asSocket(currentClientFd), events: Int16(POLLIN), revents: 0))
+            }
+
+            let result = fds.withUnsafeMutableBufferPointer { buffer in
+                WSAPoll(buffer.baseAddress, ULONG(buffer.count), 1000)
+            }
+            if result < 0 {
+                NSLog("WSAPoll failed: \(lastError())")
+                break
+            }
+            if result == 0 { continue }
+
+            if fds[0].revents & Int16(POLLIN) != 0 {
+                handleNewConnection()
+            }
+            if fds.count > 1 && currentClientFd != -1 {
+                let events = Int32(fds[1].revents)
+                if events & POLLHUP != 0 || events & POLLERR != 0 || events & POLLNVAL != 0 {
+                    NSLog("Client disconnected or error: \(currentClientFd)")
+                    closeClient(currentClientFd)
+                    continue
+                }
+                if events & POLLIN != 0 {
+                    handleClientData(currentClientFd)
+                }
+            }
+        }
+    }
+
+    private func stopServing(_ reason: String) {
+        NSLog(reason)
+        continueServing = false
+    }
+
+    private func handleNewConnection() {
+        var clientAddr = sockaddr()
+        var clientLen: Int32 = Int32(MemoryLayout<sockaddr>.size)
+        let newClientFd = asFd(accept(asSocket(serverFd), &clientAddr, &clientLen))
+        guard newClientFd != -1 else { return }
+
+        if currentClientFd != -1 {
+            closeClient(currentClientFd)
+        }
+
+        var nonBlocking: u_long = 1
+        if ioctlsocket(asSocket(newClientFd), CLong(FIONBIO), &nonBlocking) == SOCKET_ERROR {
+            NSLog("ioctlsocket() failed for client: \(lastError())")
+            _ = closesocket(asSocket(newClientFd))
+            currentClientFd = -1
+            return
+        }
+
+        currentClientFd = newClientFd
+        NSLog("Client connected: \(newClientFd)")
+        delegate?.socketManager(self, clientDidConnect: newClientFd)
+    }
+
+    private func handleClientData(_ clientFd: Int32) {
+        do {
+            let lengthData = try readData(from: clientFd, count: 4)
+            let readLen = lengthData.withUnsafeBytes { $0.load(as: UInt32.self).bigEndian }
+            guard readLen <= maxMessageSize else {
+                throw SocketError.messageTooLarge(readLen)
+            }
+            let query = try readData(from: clientFd, count: Int(readLen))
+            let response = delegate?.socketManager(self, didReceiveData: query, from: clientFd) ?? Data()
+
+            var writeLen = UInt32(response.count).bigEndian
+            let lengthHeader = withUnsafeBytes(of: &writeLen) { Data($0) }
+            try writeData(to: clientFd, data: lengthHeader)
+            try writeData(to: clientFd, data: response)
+        } catch let error as SocketError {
+            NSLog("Socket error: \(error)")
+            closeClient(clientFd)
+        } catch {
+            NSLog("Unexpected error: \(error)")
+            closeClient(clientFd)
+        }
+    }
+
+    private func closeClient(_ clientFd: Int32) {
+        _ = closesocket(asSocket(clientFd))
+        if currentClientFd == clientFd {
+            currentClientFd = -1
+        }
+        delegate?.socketManager(self, clientDidDisconnect: clientFd)
+    }
+
+    func closeSocket() {
+        if currentClientFd != -1 {
+            _ = closesocket(asSocket(currentClientFd))
+            currentClientFd = -1
+        }
+        if serverFd != -1 {
+            _ = closesocket(asSocket(serverFd))
+            serverFd = -1
+        }
+        try? FileManager.default.removeItem(atPath: socketPath)
+        if wsaInitialized {
+            _ = WSACleanup()
+            wsaInitialized = false
+        }
+    }
+}
+
+#endif

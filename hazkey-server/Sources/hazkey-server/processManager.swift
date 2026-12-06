@@ -1,5 +1,7 @@
 import Foundation
 
+#if !os(Windows)
+
 #if canImport(Glibc)
 import Glibc
 #elseif canImport(Musl)
@@ -179,3 +181,77 @@ class ProcessManager {
         }
     }
 }
+
+#else  // os(Windows)
+
+import WinSDK
+
+/// Windows 版: flock の代わりにロックファイルに PID とバージョンを書き、
+/// OpenProcess / TerminateProcess で既存サーバーを扱う。
+class ProcessManager {
+    private let lockFilePath: String
+
+    init(lockFilePath: String) {
+        self.lockFilePath = lockFilePath
+    }
+
+    deinit {}
+
+    func tryLock(force: Bool) throws {
+        if let oldPid = readLockFile(), isProcessAlive(oldPid) {
+            guard force else {
+                NSLog("Another hazkey-server is already running (PID \(oldPid)).")
+                NSLog("Use -r or --replace option to replace the existing server.")
+                throw ProcessManagerError.anotherInstanceRunning
+            }
+            NSLog("Terminating existing server with PID \(oldPid)...")
+            terminate(pid: oldPid)
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+
+        let info = "\(getCurrentPid())\n\(hazkeyVersion)\n"
+        do {
+            try info.write(toFile: lockFilePath, atomically: true, encoding: .utf8)
+        } catch {
+            NSLog("Failed to write lock file: \(error)")
+            throw ProcessManagerError.lockCreationFailed
+        }
+    }
+
+    private func getCurrentPid() -> Int32 {
+        Int32(bitPattern: GetCurrentProcessId())
+    }
+
+    private func readLockFile() -> Int32? {
+        guard let content = try? String(contentsOfFile: lockFilePath, encoding: .utf8) else {
+            return nil
+        }
+        let lines = content.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        guard lines.count >= 2, lines[1] == hazkeyVersion else { return nil }
+        return Int32(lines[0])
+    }
+
+    private func isProcessAlive(_ pid: Int32) -> Bool {
+        guard pid > 0 else { return false }
+        let handle = OpenProcess(DWORD(PROCESS_QUERY_LIMITED_INFORMATION), false, DWORD(pid))
+        guard let handle else { return false }
+        defer { _ = CloseHandle(handle) }
+        var code: DWORD = 0
+        guard GetExitCodeProcess(handle, &code) else { return false }
+        return code == STILL_ACTIVE
+    }
+
+    private func terminate(pid: Int32) {
+        guard let handle = OpenProcess(DWORD(PROCESS_TERMINATE), false, DWORD(pid)) else {
+            NSLog("Failed to open process \(pid)")
+            return
+        }
+        defer { _ = CloseHandle(handle) }
+        if !TerminateProcess(handle, 0) {
+            NSLog("Failed to terminate process \(pid)")
+        }
+    }
+}
+
+#endif

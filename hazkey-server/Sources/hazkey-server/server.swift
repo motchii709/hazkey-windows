@@ -11,13 +11,15 @@ class HazkeyServer: SocketManagerDelegate {
     private let lockFilePath: String
 
     init() {
-        let uid = getuid()
-        self.runtimeDir = URL(
-            fileURLWithPath:
-                ProcessInfo.processInfo.environment["XDG_RUNTIME_DIR"]
-                ?? "/tmp/hazkey-runtime-\(uid)", isDirectory: true)
+        let uid = HazkeyPlatform.userIdentifier()
+        self.runtimeDir = HazkeyPlatform.runtimeDirectory()
 
+        #if os(Windows)
+        // Windows では AF_UNIX の代わりに TCP ポートをファイルで共有する。
+        self.socketPath = HazkeyPlatform.portFilePath()
+        #else
         self.socketPath = "\(runtimeDir.path)/hazkey-server.\(uid).sock"
+        #endif
         self.lockFilePath = "\(runtimeDir.path)/hazkey-server.\(uid).lock"
 
         self.processManager = ProcessManager(lockFilePath: lockFilePath)
@@ -45,8 +47,7 @@ class HazkeyServer: SocketManagerDelegate {
         do {
             try processManager.tryLock(force: forceRestart)
         } catch ProcessManagerError.anotherInstanceRunning {
-            // NSLogged by tryLock()
-            // expected exit
+            // already logged; expected exit
             return
         } catch {
             NSLog("Failed to start hazkey-server: \(error)")
@@ -55,10 +56,8 @@ class HazkeyServer: SocketManagerDelegate {
         self.state = HazkeyServerState()
         self.protocolHandler = ProtocolHandler(state: self.state!)
         try socketManager.setupSocket()
-        // start main loop
         NSLog("start listening...")
         socketManager.startListening()
-        // finish process
         let _ = state?.saveLearningData()
     }
 

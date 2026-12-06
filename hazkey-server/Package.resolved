@@ -4,10 +4,10 @@
     {
       "identity" : "azookeykanakanjiconverter",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/7ka-hiira/AzooKeyKanaKanjiConverter",
+      "location" : "https://github.com/motchii709/AzooKeyKanaKanjiConverter",
       "state" : {
-        "branch" : "8b4befc",
-        "revision" : "8b4befc273baafea5964ecf87d3bc36f2bbef68b"
+        "branch" : "hazkey-windows-fix",
+        "revision" : "cdbfe3ba6ccb05b966679a4221eaa53d1e050802"
       }
     },
     {

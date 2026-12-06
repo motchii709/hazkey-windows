@@ -15,9 +15,13 @@ let package = Package(
         "ZenzaiSupport"
     ],
     dependencies: [
+        // Fork of 7ka-hiira/AzooKeyKanaKanjiConverter pinned to 8b4befc with a
+        // fix for the duplicate ggml_backend_load_all()/ggml_backend_dev_count()
+        // declarations in llama-mock.swift (ambiguous use when the Zenzai mock
+        // is compiled, e.g. on Windows where Zenzai is disabled).
         .package(
-            url: "https://github.com/7ka-hiira/AzooKeyKanaKanjiConverter",
-            branch: "8b4befc",
+            url: "https://github.com/motchii709/AzooKeyKanaKanjiConverter",
+            branch: "hazkey-windows-fix",
             traits: [.trait(name: "Zenzai", condition: .when(traits: ["ZenzaiSupport"]))]),
         .package(url: "https://github.com/apple/swift-protobuf.git", from: "1.27.0"),
     ],

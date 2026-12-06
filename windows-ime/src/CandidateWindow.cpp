@@ -7,6 +7,7 @@ namespace hazkey_win {
 namespace {
 constexpr const wchar_t* kWindowClass = L"HazkeyCandidateWindow";
 constexpr int kItemHeight = 26;
+constexpr int kFooterHeight = 22;
 constexpr int kPadding = 6;
 
 bool classRegistered = false;
@@ -46,6 +47,23 @@ void CandidateWindow::destroy() {
     hwnd_ = nullptr;
 }
 
+int CandidateWindow::effectivePageSize() const {
+    if (pageSize_ > 0) return pageSize_;
+    return static_cast<int>(items_.size());
+}
+
+int CandidateWindow::pageStart() const {
+    if (items_.empty()) return 0;
+    return std::clamp(pageIndex_, 0, pageCount() - 1) * effectivePageSize();
+}
+
+int CandidateWindow::pageCount() const {
+    if (items_.empty()) return 0;
+    const int size = effectivePageSize();
+    if (size <= 0) return 1;
+    return (static_cast<int>(items_.size()) + size - 1) / size;
+}
+
 LRESULT CALLBACK CandidateWindow::windowProc(HWND hwnd, UINT message,
                                              WPARAM wParam, LPARAM lParam) {
     switch (message) {
@@ -59,25 +77,68 @@ LRESULT CALLBACK CandidateWindow::windowProc(HWND hwnd, UINT message,
 
             HFONT oldFont = nullptr;
             if (window.font_) oldFont = static_cast<HFONT>(SelectObject(dc, window.font_));
-            for (size_t i = 0; i < window.items_.size(); ++i) {
-                RECT row = {client.left + kPadding,
-                            client.top + kPadding + static_cast<int>(i) * kItemHeight,
-                            client.right - kPadding,
-                            client.top + kPadding + static_cast<int>(i + 1) * kItemHeight};
-                if (static_cast<int>(i) == window.selected_) {
+            const int pageStart = window.pageStart();
+            const int pageEnd = std::min(pageStart + window.effectivePageSize(),
+                                         static_cast<int>(window.items_.size()));
+            for (int i = pageStart; i < pageEnd; ++i) {
+                const int row = i - pageStart;
+                RECT item = {client.left + kPadding,
+                             client.top + kPadding + row * kItemHeight,
+                             client.right - kPadding,
+                             client.top + kPadding + (row + 1) * kItemHeight};
+                if (i == window.selected_) {
                     HBRUSH highlight = CreateSolidBrush(RGB(0, 96, 200));
-                    FillRect(dc, &row, highlight);
+                    FillRect(dc, &item, highlight);
                     DeleteObject(highlight);
                     SetTextColor(dc, RGB(255, 255, 255));
                 } else {
                     SetTextColor(dc, RGB(32, 32, 32));
                 }
                 SetBkMode(dc, TRANSPARENT);
-                DrawTextW(dc, window.items_[i].c_str(), -1, &row,
+                DrawTextW(dc, window.items_[static_cast<size_t>(i)].c_str(), -1, &item,
                           DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            }
+            if (window.pageCount() > 1) {
+                const std::wstring indicator = L"[" +
+                    std::to_wstring(window.pageIndex_ + 1) + L"/" +
+                    std::to_wstring(window.pageCount()) + L"]";
+                RECT footer = {client.left + kPadding,
+                               client.bottom - kFooterHeight,
+                               client.right - kPadding,
+                               client.bottom};
+                SetTextColor(dc, RGB(96, 96, 96));
+                SetBkMode(dc, TRANSPARENT);
+                DrawTextW(dc, indicator.c_str(), -1, &footer,
+                          DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             }
             if (oldFont) SelectObject(dc, oldFont);
             EndPaint(hwnd, &paint);
+            return 0;
+        }
+        case WM_LBUTTONDOWN: {
+            auto& window = instance();
+            const int y = static_cast<short>(HIWORD(lParam));
+            const int rows = window.effectivePageSize();
+            const int itemsHeight = std::min(rows,
+                static_cast<int>(window.items_.size()) - window.pageStart()) * kItemHeight;
+            if (y >= kPadding && y < kPadding + itemsHeight) {
+                const int row = (y - kPadding) / kItemHeight;
+                const int index = window.pageStart() + row;
+                if (index >= 0 && index < static_cast<int>(window.items_.size()) &&
+                    window.onSelect_) {
+                    window.onSelect_(index);
+                }
+            }
+            return 0;
+        }
+        case WM_MOUSEWHEEL: {
+            auto& window = instance();
+            const short delta = static_cast<short>(HIWORD(wParam));
+            if (delta > 0) {
+                window.setPage(window.pageIndex_ - 1);
+            } else if (delta < 0) {
+                window.setPage(window.pageIndex_ + 1);
+            }
             return 0;
         }
         case WM_MOUSEACTIVATE:
@@ -89,26 +150,41 @@ LRESULT CALLBACK CandidateWindow::windowProc(HWND hwnd, UINT message,
 
 void CandidateWindow::show(const std::vector<std::wstring>& items, int selected,
                            const RECT& anchor, HWND foreground) {
+    show(items, selected, anchor, foreground,
+         static_cast<int>(items.size()), 0);
+}
+
+void CandidateWindow::show(const std::vector<std::wstring>& items, int selected,
+                           const RECT& anchor, HWND foreground,
+                           int pageSize, int pageIndex) {
     if (!hwnd_) return;
     items_ = items;
-    selected_ = std::clamp(selected, 0, static_cast<int>(items_.size()) - 1);
+    pageSize_ = pageSize > 0 ? pageSize : static_cast<int>(items_.size());
     if (items_.empty()) {
         hide();
         return;
     }
+    selected_ = std::clamp(selected, 0, static_cast<int>(items_.size()) - 1);
+    pageIndex_ = std::clamp(pageIndex, 0, pageCount() - 1);
 
     int width = 160;
     HDC dc = GetDC(hwnd_);
     HFONT oldFont = font_ ? static_cast<HFONT>(SelectObject(dc, font_)) : nullptr;
-    for (const auto& item : items_) {
+    const int pageStart = this->pageStart();
+    const int pageEnd = std::min(pageStart + effectivePageSize(),
+                                 static_cast<int>(items_.size()));
+    for (int i = pageStart; i < pageEnd; ++i) {
         SIZE size = {};
-        GetTextExtentPoint32W(dc, item.c_str(), static_cast<int>(item.size()), &size);
+        GetTextExtentPoint32W(dc, items_[static_cast<size_t>(i)].c_str(),
+                              static_cast<int>(items_[static_cast<size_t>(i)].size()), &size);
         width = std::max(width, size.cx + kPadding * 2 + 8);
     }
     if (oldFont) SelectObject(dc, oldFont);
     ReleaseDC(hwnd_, dc);
 
-    int height = static_cast<int>(items_.size()) * kItemHeight + kPadding * 2;
+    const int rows = pageEnd - pageStart;
+    int height = rows * kItemHeight + kPadding * 2 +
+                 (pageCount() > 1 ? kFooterHeight : 0);
     RECT workArea = {};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
     width = std::min(width, workArea.right - workArea.left);
@@ -138,20 +214,38 @@ void CandidateWindow::hide() {
 
 void CandidateWindow::moveSelection(int delta) {
     if (items_.empty()) return;
-    int next = (selected_ + delta + static_cast<int>(items_.size())) %
-               static_cast<int>(items_.size());
+    const int next = (selected_ + delta + static_cast<int>(items_.size())) %
+                     static_cast<int>(items_.size());
     if (next != selected_) {
         selected_ = next;
+        pageIndex_ = selected_ / effectivePageSize();
         InvalidateRect(hwnd_, nullptr, TRUE);
     }
 }
 
 void CandidateWindow::select(int index) {
+    if (items_.empty()) return;
     if (index < 0 || index >= static_cast<int>(items_.size())) return;
-    if (index != selected_) {
+    const int page = index / effectivePageSize();
+    if (index != selected_ || page != pageIndex_) {
         selected_ = index;
+        pageIndex_ = page;
         InvalidateRect(hwnd_, nullptr, TRUE);
     }
+}
+
+void CandidateWindow::setPage(int pageIndex) {
+    const int count = pageCount();
+    if (count <= 0) return;
+    const int next = std::clamp(pageIndex, 0, count - 1);
+    if (next != pageIndex_) {
+        pageIndex_ = next;
+        InvalidateRect(hwnd_, nullptr, TRUE);
+    }
+}
+
+void CandidateWindow::setOnSelect(std::function<void(int)> callback) {
+    onSelect_ = std::move(callback);
 }
 
 }  // namespace hazkey_win

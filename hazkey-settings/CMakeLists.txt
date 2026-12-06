@@ -23,7 +23,9 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets LinguistTools Network)
-set(Protobuf_USE_STATIC_LIBS OFF)
+if(WIN32)
+    set(Protobuf_USE_STATIC_LIBS OFF)
+endif()
 find_package(Protobuf REQUIRED)
 
 set(TS_FILES hazkey-settings_ja_JP.ts)

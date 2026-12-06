@@ -52,6 +52,20 @@ jobs:
         shell: pwsh
         run: cmake --install D:\hazkey-build --config Release
 
+      - name: Bundle Swift runtime DLLs
+        shell: pwsh
+        run: |
+          $directories = @(
+            (Split-Path (Get-Command swift).Source -Parent),
+            (Join-Path $env:SDKROOT 'usr\bin')
+          )
+          foreach ($directory in $directories) {
+            if (Test-Path $directory) {
+              Get-ChildItem $directory -Filter '*.dll' -File -ErrorAction SilentlyContinue |
+                Copy-Item -Destination D:\hazkey-install\bin -Force -ErrorAction SilentlyContinue
+            }
+          }
+
       - name: Smoke test (server protocol)
         shell: pwsh
         run: .\windows-build\smoke-test.ps1 -Executable D:\hazkey-install\bin\hazkey-server.exe

@@ -75,7 +75,12 @@ enum HazkeyPlatform {
     /// ソケット / ロックファイル / ポート番号ファイルを置くディレクトリ。
     static func runtimeDirectory() -> URL {
         #if os(Windows)
-        return dataDirectory().appendingPathComponent("runtime", isDirectory: true)
+        // IME / 設定アプリと同じ場所を参照するため XDG ではなく LOCALAPPDATA を直接使う。
+        let base = environment("LOCALAPPDATA")
+            ?? FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("AppData/Local").path
+        return URL(fileURLWithPath: base, isDirectory: true)
+            .appendingPathComponent("hazkey/runtime", isDirectory: true)
         #else
         let uid = getuid()
         return directory("XDG_RUNTIME_DIR", fallback: "/tmp/hazkey-runtime-\(uid)")

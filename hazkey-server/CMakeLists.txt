@@ -125,8 +125,13 @@ endif()
 # ---- install ---- #
 
 # install hazkey-server
-install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/swift-build/${SWIFT_BUILD_TYPE}/hazkey-server
-        DESTINATION ${CMAKE_INSTALL_FULL_LIBDIR}/hazkey)
+if(WIN32)
+    install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/swift-build/${SWIFT_BUILD_TYPE}/hazkey-server.exe
+            DESTINATION ${CMAKE_INSTALL_FULL_LIBDIR}/hazkey)
+else()
+    install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/swift-build/${SWIFT_BUILD_TYPE}/hazkey-server
+            DESTINATION ${CMAKE_INSTALL_FULL_LIBDIR}/hazkey)
+endif()
 
 # configure and install hazkey-server wrapper script
 configure_file(

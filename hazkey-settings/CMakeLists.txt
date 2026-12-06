@@ -136,6 +136,13 @@ target_include_directories(hazkey-settings PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
+# absl-based protobuf (vcpkg protobuf >= 22) generates code referencing
+# absl::log_internal symbols that protobuf does not re-export.
+find_package(absl CONFIG QUIET)
+if(TARGET absl::log)
+    target_link_libraries(hazkey-settings PRIVATE absl::log)
+endif()
+
 target_link_libraries(hazkey-settings PRIVATE
     Qt6::Widgets
     Qt6::Network

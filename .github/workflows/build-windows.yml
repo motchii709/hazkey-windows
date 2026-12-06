@@ -55,9 +55,13 @@ jobs:
       - name: Bundle Swift runtime DLLs
         shell: pwsh
         run: |
+          # The Swift core runtime (swiftCore.dll, Foundation.dll, ...) lives in
+          # usr/lib/swift/windows, not in usr/bin; without it the server only runs
+          # on machines that have the toolchain on PATH.
           $directories = @(
             (Split-Path (Get-Command swift).Source -Parent),
-            (Join-Path $env:SDKROOT 'usr\bin')
+            (Join-Path $env:SDKROOT 'usr\bin'),
+            (Join-Path $env:SDKROOT 'usr\lib\swift\windows')
           )
           foreach ($directory in $directories) {
             if (Test-Path $directory) {

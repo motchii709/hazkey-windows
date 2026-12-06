@@ -1,5 +1,11 @@
 import Foundation
 
+enum ProcessManagerError: Error {
+    case lockCreationFailed
+    case anotherInstanceRunning
+    case terminationFailed
+}
+
 #if !os(Windows)
 
 #if canImport(Glibc)
@@ -11,12 +17,6 @@ import Musl
 #endif
 
 import Glibc
-
-enum ProcessManagerError: Error {
-    case lockCreationFailed
-    case anotherInstanceRunning
-    case terminationFailed
-}
 
 class ProcessManager {
     private let uid: uid_t

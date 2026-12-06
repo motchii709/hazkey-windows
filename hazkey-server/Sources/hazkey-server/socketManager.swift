@@ -1,13 +1,13 @@
 import Foundation
 
-#if !os(Windows)
-
 protocol SocketManagerDelegate: AnyObject {
     func socketManager(_ manager: SocketManager, didReceiveData data: Data, from clientFd: Int32)
         -> Data
     func socketManager(_ manager: SocketManager, clientDidConnect clientFd: Int32)
     func socketManager(_ manager: SocketManager, clientDidDisconnect clientFd: Int32)
 }
+
+#if !os(Windows)
 
 class SocketManager {
     weak var delegate: SocketManagerDelegate?

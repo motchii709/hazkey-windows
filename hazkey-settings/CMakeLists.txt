@@ -133,6 +133,12 @@ target_link_libraries(hazkey-settings PRIVATE
 )
 
 include(GNUInstallDirs)
+
+if(WIN32)
+    install(TARGETS hazkey-settings RUNTIME DESTINATION bin)
+    return()
+endif()
+
 install(TARGETS hazkey-settings
     RUNTIME DESTINATION ${CMAKE_INSTALL_FULL_LIBDIR}/hazkey
 )

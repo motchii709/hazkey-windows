@@ -1,6 +1,7 @@
 #ifndef SERVERCONNECTOR_H
 #define SERVERCONNECTOR_H
 
+#include <cstdint>
 #include <optional>
 #include <string>
 
@@ -25,13 +26,13 @@ class ServerConnector {
 
    private:
     std::string getSocketPath();
-    int createConnection();
+    intptr_t createConnection();
     std::optional<hazkey::ResponseEnvelope> transact(
         const hazkey::RequestEnvelope& send_data);
     std::optional<hazkey::ResponseEnvelope> transactOnSocket(
-        int sock, const hazkey::RequestEnvelope& send_data);
+        intptr_t sock, const hazkey::RequestEnvelope& send_data);
 
-    int session_socket_;
+    intptr_t session_socket_;
 };
 
 #endif  // SERVERCONNECTOR_H

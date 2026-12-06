@@ -1,21 +1,28 @@
 #include "serverconnector.h"
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "Ws2_32.lib")
+#else
 #include <arpa/inet.h>
-#include <dirent.h>
-#include <fcntl.h>
-#include <qcontainerfwd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
-#include <sys/wait.h>
 #include <unistd.h>
+#endif
+
+#include <qcontainerfwd.h>
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QMessageBox>
 #include <QProcess>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <mutex>
+#include <string>
 #include <thread>
 
 #include "qdir.h"
@@ -23,11 +30,53 @@
 
 static std::mutex transact_mutex;
 
+#ifdef _WIN32
+static std::wstring utf8ToWide(const std::string& value) {
+    if (value.empty()) return {};
+    int length = MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, nullptr, 0);
+    std::wstring result(static_cast<size_t>(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, value.c_str(), -1, result.data(), length);
+    if (!result.empty() && result.back() == L'\0') result.pop_back();
+    return result;
+}
+
+static bool ensureWsa() {
+    static bool initialized = []() {
+        WSADATA data = {};
+        return WSAStartup(0x0202, &data) == 0;
+    }();
+    return initialized;
+}
+
+static void closeSocket(intptr_t socket) {
+    closesocket(static_cast<SOCKET>(socket));
+}
+#else
+static void closeSocket(intptr_t socket) {
+    close(static_cast<int>(socket));
+}
+#endif
+
 ServerConnector::ServerConnector() : session_socket_(-1) {}
 
 ServerConnector::~ServerConnector() { endSession(); }
 
 std::string ServerConnector::getSocketPath() {
+#ifdef _WIN32
+    wchar_t buffer[MAX_PATH] = {};
+    DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", buffer, MAX_PATH);
+    std::wstring root = (length > 0 && length < MAX_PATH)
+                            ? std::wstring(buffer)
+                            : std::wstring(L".");
+    std::wstring path = root + L"\\hazkey\\runtime\\hazkey-server.port";
+    int size = WideCharToMultiByte(CP_UTF8, 0, path.c_str(), -1, nullptr, 0,
+                                   nullptr, nullptr);
+    std::string result(static_cast<size_t>(size), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, path.c_str(), -1, result.data(), size,
+                        nullptr, nullptr);
+    if (!result.empty() && result.back() == '\0') result.pop_back();
+    return result;
+#else
     const char* xdg_runtime_dir = std::getenv("XDG_RUNTIME_DIR");
     uid_t uid = getuid();
     std::string sockname = "hazkey-server." + std::to_string(uid) + ".sock";
@@ -36,67 +85,88 @@ std::string ServerConnector::getSocketPath() {
     } else {
         return "/tmp/" + sockname;
     }
+#endif
 }
 
-bool writeAll(int fd, const void* data, size_t len) {
+bool writeAll(intptr_t sock, const void* data, size_t len) {
     size_t sent = 0;
     while (sent < len) {
-        ssize_t n = write(fd, (const char*)data + sent, len - sent);
-        if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                fd_set wfds;
-                FD_ZERO(&wfds);
-                FD_SET(fd, &wfds);
-                timeval tv = {2, 0};  // 2sec timeout
-                int r = select(fd + 1, NULL, &wfds, NULL, &tv);
-                if (r <= 0) {
-                    return false;
-                }
-                continue;
-            }
-            return false;
-        }
-        sent += n;
+#ifdef _WIN32
+        int n = send(static_cast<SOCKET>(sock), (const char*)data + sent,
+                     static_cast<int>(len - sent), 0);
+        if (n == SOCKET_ERROR) return false;
+#else
+        ssize_t n = write(static_cast<int>(sock), (const char*)data + sent,
+                          len - sent);
+        if (n < 0) return false;
+#endif
+        sent += static_cast<size_t>(n);
     }
     return true;
 }
 
-bool readAll(int fd, void* data, size_t len) {
-    size_t recved = 0;
-    while (recved < len) {
-        ssize_t n = read(fd, (char*)data + recved, len - recved);
-        if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                fd_set rfds;
-                FD_ZERO(&rfds);
-                FD_SET(fd, &rfds);
-                timeval tv = {10, 0};  // 2sec timeout
-                int r = select(fd + 1, &rfds, NULL, NULL, &tv);
-                if (r <= 0) {
-                    return false;
-                }
-                continue;
-            }
-            return false;
-        }
-        if (n == 0) return false;  // closed
-        recved += n;
+bool readAll(intptr_t sock, void* data, size_t len) {
+    size_t received = 0;
+    while (received < len) {
+#ifdef _WIN32
+        int n = recv(static_cast<SOCKET>(sock), (char*)data + received,
+                     static_cast<int>(len - received), 0);
+        if (n == SOCKET_ERROR || n == 0) return false;
+#else
+        ssize_t n = read(static_cast<int>(sock), (char*)data + received,
+                         len - received);
+        if (n < 0 || n == 0) return false;
+#endif
+        received += static_cast<size_t>(n);
     }
     return true;
 }
 
-int ServerConnector::createConnection() {
-    std::string socket_path = getSocketPath();
-
-    // try restarting server only 1 time
-    // on 1st attempt (minus 1)
-    constexpr int ATTEMPT_TRY_START = 0;
-    // on 4th attempt (minus 1)
-    constexpr int ATTEMPT_TRY_START_FORCE = 3;
-
+intptr_t ServerConnector::createConnection() {
     constexpr int MAX_RETRIES = 8;
     constexpr int RETRY_INTERVAL_MS = 250;
 
+#ifdef _WIN32
+    if (!ensureWsa()) return -1;
+    for (int attempt = 0; attempt < MAX_RETRIES; ++attempt) {
+        std::string portText;
+        FILE* file = _wfopen(utf8ToWide(getSocketPath()).c_str(), L"rt");
+        if (file) {
+            char buffer[32] = {};
+            if (fgets(buffer, sizeof(buffer), file)) portText = buffer;
+            fclose(file);
+        }
+        if (!portText.empty()) {
+            int port = std::atoi(portText.c_str());
+            if (port > 0 && port <= 65535) {
+                SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+                if (sock != INVALID_SOCKET) {
+                    sockaddr_in address = {};
+                    address.sin_family = AF_INET;
+                    address.sin_port = htons(static_cast<u_short>(port));
+                    address.sin_addr.s_addr = inet_addr("127.0.0.1");
+                    if (connect(sock, reinterpret_cast<sockaddr*>(&address),
+                                sizeof(address)) == 0) {
+                        return static_cast<intptr_t>(sock);
+                    }
+                    closesocket(sock);
+                }
+            }
+        }
+        if (attempt == 0) {
+            QProcess::startDetached("hazkey-server.exe", {},
+                                    QCoreApplication::applicationDirPath());
+        } else if (attempt == 3) {
+            QProcess::startDetached("hazkey-server.exe", {"-r"},
+                                    QCoreApplication::applicationDirPath());
+        }
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(RETRY_INTERVAL_MS));
+    }
+    return -1;
+#else
+    constexpr int ATTEMPT_TRY_START = 0;
+    constexpr int ATTEMPT_TRY_START_FORCE = 3;
     for (int attempt = 0; attempt < MAX_RETRIES; ++attempt) {
         int sock = socket(AF_UNIX, SOCK_STREAM, 0);
         if (sock < 0) {
@@ -104,42 +174,14 @@ int ServerConnector::createConnection() {
                 std::chrono::milliseconds(RETRY_INTERVAL_MS));
             continue;
         }
-
-        int fcntlRes =
-            fcntl(sock, F_SETFL, fcntl(sock, F_GETFL, 0) | O_NONBLOCK);
-        if (fcntlRes != 0) {
-            close(sock);
-            std::this_thread::sleep_for(
-                std::chrono::milliseconds(RETRY_INTERVAL_MS));
-            continue;
-        }
-
         sockaddr_un addr{};
         addr.sun_family = AF_UNIX;
-        strncpy(addr.sun_path, socket_path.c_str(), sizeof(addr.sun_path) - 1);
-
-        int ret = connect(sock, (sockaddr*)&addr, sizeof(addr));
-        if (ret == 0) {
-            // Connected
-            return sock;
+        std::string socketPath = getSocketPath();
+        strncpy(addr.sun_path, socketPath.c_str(), sizeof(addr.sun_path) - 1);
+        if (connect(sock, (sockaddr*)&addr, sizeof(addr)) == 0) {
+            return static_cast<intptr_t>(sock);
         }
-        if (errno == EINPROGRESS) {
-            fd_set wfds;
-            FD_ZERO(&wfds);
-            FD_SET(sock, &wfds);
-            timeval tv = {2, 0};
-            int sel = select(sock + 1, NULL, &wfds, NULL, &tv);
-            if (sel > 0 && FD_ISSET(sock, &wfds)) {
-                int so_error = 0;
-                socklen_t len = sizeof(so_error);
-                getsockopt(sock, SOL_SOCKET, SO_ERROR, &so_error, &len);
-                if (so_error == 0) {
-                    // Connected
-                    return sock;
-                }
-            }
-        }
-        close(sock);
+        closeSocket(sock);
         if (attempt == ATTEMPT_TRY_START) {
             QProcess::startDetached("hazkey-server", {}, "/");
         } else if (attempt == ATTEMPT_TRY_START_FORCE) {
@@ -149,10 +191,11 @@ int ServerConnector::createConnection() {
             std::chrono::milliseconds(RETRY_INTERVAL_MS));
     }
     return -1;
+#endif
 }
 
 std::optional<hazkey::ResponseEnvelope> ServerConnector::transactOnSocket(
-    int sock, const hazkey::RequestEnvelope& send_data) {
+    intptr_t sock, const hazkey::RequestEnvelope& send_data) {
     std::string msg;
     if (!send_data.SerializeToString(&msg)) {
         return std::nullopt;
@@ -200,7 +243,7 @@ std::optional<hazkey::ResponseEnvelope> ServerConnector::transact(
     std::lock_guard<std::mutex> lock(transact_mutex);
 
     // Create new connection for each transaction
-    int sock = createConnection();
+    intptr_t sock = createConnection();
     if (sock == -1) {
         return std::nullopt;
     }
@@ -208,7 +251,7 @@ std::optional<hazkey::ResponseEnvelope> ServerConnector::transact(
     auto resp = transactOnSocket(sock, send_data);
 
     // Close connection after transaction
-    close(sock);
+    closeSocket(sock);
     return resp;
 }
 
@@ -217,7 +260,7 @@ bool ServerConnector::beginSession() {
 
     // Close existing session if any
     if (session_socket_ != -1) {
-        close(session_socket_);
+        closeSocket(session_socket_);
         session_socket_ = -1;
     }
 
@@ -229,7 +272,7 @@ void ServerConnector::endSession() {
     std::lock_guard<std::mutex> lock(transact_mutex);
 
     if (session_socket_ != -1) {
-        close(session_socket_);
+        closeSocket(session_socket_);
         session_socket_ = -1;
     }
 }

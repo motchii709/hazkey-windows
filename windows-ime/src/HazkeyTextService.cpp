@@ -365,6 +365,8 @@ void HazkeyTextService::queryCandidates(ITfContext* context, bool isSuggest) {
     candidatePageSize_ = response.candidates.pageSize > 0
                              ? response.candidates.pageSize
                              : static_cast<int32_t>(candidates_.size());
+    // Upstream clamps the page size to the number of selection keys (10).
+    candidatePageSize_ = std::min(candidatePageSize_, 10);
     if (candidatePageSize_ <= 0) candidatePageSize_ = 1;
     candidatePageIndex_ = 0;
     selectedCandidate_ = 0;
@@ -663,6 +665,23 @@ bool HazkeyTextService::shiftHeld() {
     return (GetKeyState(VK_SHIFT) & 0x8000) != 0;
 }
 
+bool HazkeyTextService::altHeld() {
+    return (GetKeyState(VK_MENU) & 0x8000) != 0;
+}
+
+int HazkeyTextService::digitIndexForKey(WPARAM wParam) {
+    // Top-row digits only: upstream defaultSelectionKeys are bare 1..9,0.
+    switch (wParam) {
+        case '1': case '2': case '3': case '4': case '5':
+        case '6': case '7': case '8': case '9':
+            return static_cast<int>(wParam - '1');
+        case '0':
+            return 9;
+        default:
+            return -1;
+    }
+}
+
 int HazkeyTextService::conversionCharTypeForKey(WPARAM wParam) {
     // Matches HazkeyState::functionKeyHandler / GetComposingString CharType.
     switch (wParam) {
@@ -722,7 +741,7 @@ STDMETHODIMP HazkeyTextService::OnTestKeyDown(ITfContext* pic, WPARAM wParam,
             wParam == VK_PRIOR || wParam == VK_NEXT || wParam == VK_RETURN ||
             wParam == VK_ESCAPE || wParam == VK_BACK ||
             wParam == VK_CONVERT || conversionType >= 0 || shortcutType >= 0 ||
-            printable) {
+            (!ctrl && !shiftHeld() && digitIndexForKey(wParam) >= 0) || printable) {
             *pfEaten = TRUE;
         }
         return S_OK;
@@ -734,7 +753,8 @@ STDMETHODIMP HazkeyTextService::OnTestKeyDown(ITfContext* pic, WPARAM wParam,
             wParam == VK_LEFT || wParam == VK_RIGHT || wParam == VK_TAB ||
             wParam == VK_UP || wParam == VK_DOWN || wParam == VK_PRIOR ||
             wParam == VK_NEXT || wParam == VK_CONVERT ||
-            wParam == VK_NONCONVERT || conversionType >= 0 || shortcutType >= 0) {
+            wParam == VK_NONCONVERT || conversionType >= 0 || shortcutType >= 0 ||
+            (altHeld() && !ctrl && digitIndexForKey(wParam) >= 0)) {
             *pfEaten = TRUE;
         }
         return S_OK;
@@ -822,6 +842,19 @@ STDMETHODIMP HazkeyTextService::OnKeyDown(ITfContext* pic, WPARAM wParam,
             selectedCandidate_ = 0;
             CandidateWindow::instance().select(0);
             showCandidates(pic);
+            return S_OK;
+        }
+        if (!ctrl && !shiftHeld() && digitIndexForKey(wParam) >= 0) {
+            // Upstream candidateKeyEvent: bare digits (and Alt+digits) select
+            // the candidate at that position of the current page and commit.
+            // Every digit is eaten, in or out of range, so the app never
+            // inserts the literal digit while the candidate list is focused.
+            *pfEaten = TRUE;
+            int digit = digitIndexForKey(wParam);
+            int global = candidatePageIndex_ * candidatePageSize_ + digit;
+            if (global >= 0 && global < static_cast<int>(candidates_.size())) {
+                commitCandidate(pic, global);
+            }
             return S_OK;
         }
         // Printable input while the candidate list is focused: upstream
@@ -957,6 +990,17 @@ STDMETHODIMP HazkeyTextService::OnKeyDown(ITfContext* pic, WPARAM wParam,
         liveText_.clear();
         liveTextIndex_ = -1;
         cursorMoving_ = false;
+        return S_OK;
+    }
+    if (altHeld() && !ctrl && digitIndexForKey(wParam) >= 0) {
+        // Upstream preeditKeyEvent: Alt+digit picks from the predict list.
+        // The key is eaten even when the index is out of range, like the
+        // upstream filterAndAccept fallthrough.
+        *pfEaten = TRUE;
+        int digit = digitIndexForKey(wParam);
+        if (digit < candidatePageSize_ && digit < static_cast<int>(candidates_.size())) {
+            commitCandidate(pic, digit);
+        }
         return S_OK;
     }
     if (directType >= 0) {

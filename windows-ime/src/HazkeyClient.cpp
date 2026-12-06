@@ -54,6 +54,24 @@ std::wstring registryString(HKEY root, const wchar_t* key, const wchar_t* value)
     return result;
 }
 
+// Reads the port file and strips line endings so the content can be compared
+// across reads; empty when the file is missing or unreadable.
+std::wstring readTrimmedFile(const std::wstring& path) {
+    std::wstring text;
+    FILE* file = _wfopen(path.c_str(), L"rt");
+    if (!file) return text;
+    wchar_t buffer[32] = {};
+    if (fgetws(buffer, 32, file)) {
+        text = buffer;
+        while (!text.empty() &&
+               (text.back() == L'\n' || text.back() == L'\r')) {
+            text.pop_back();
+        }
+    }
+    fclose(file);
+    return text;
+}
+
 }  // namespace
 
 HazkeyClient& HazkeyClient::instance() {
@@ -107,64 +125,99 @@ void HazkeyClient::startServer() {
     }
 }
 
+bool HazkeyClient::trySpawnServer() {
+    auto now = std::chrono::steady_clock::now();
+    // One spawn per cooldown: while the previously spawned server may still be
+    // starting up, repeated CreateProcess calls only stack duplicate processes.
+    if (haveLastSpawn_ && now - lastServerSpawn_ < std::chrono::seconds(10)) {
+        return false;
+    }
+    startServer();
+    lastServerSpawn_ = now;
+    haveLastSpawn_ = true;
+    return true;
+}
+
 bool HazkeyClient::connectToServer() {
     std::wstring portPath = portFilePath();
     if (portPath.empty()) return false;
 
-    std::wstring portText;
-    bool serverStartAttempted = false;
     for (int attempt = 0; attempt < 20; ++attempt) {
-        FILE* file = _wfopen(portPath.c_str(), L"rt");
-        if (file) {
-            wchar_t buffer[32] = {};
-            if (fgetws(buffer, 32, file)) {
-                portText = buffer;
-                while (!portText.empty() &&
-                       (portText.back() == L'\n' || portText.back() == L'\r')) {
-                    portText.pop_back();
+        std::wstring portText = readTrimmedFile(portPath);
+
+        if (portText.empty()) {
+            // Nothing published yet: start the server (cooldown-limited) and
+            // give it time to write the port file.
+            if (!trySpawnServer()) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            continue;
+        }
+
+        // Parse defensively: a corrupt or partially written port file must not
+        // crash the TSF keyboard thread (std::stoi would throw).
+        errno = 0;
+        wchar_t* end = nullptr;
+        long parsedPort = std::wcstol(portText.c_str(), &end, 10);
+        if (errno == 0 && end != portText.c_str()) {
+            while (end && std::iswspace(*end)) ++end;
+            if (!end || *end == L'\0') {
+                if (parsedPort > 0 && parsedPort <= 65535) {
+                    SOCKET socket = tryConnect(static_cast<int>(parsedPort));
+                    if (socket != INVALID_SOCKET) {
+                        socket_ = socket;
+                        failedPortText_.clear();
+                        samePortFailureCount_ = 0;
+                        return true;
+                    }
+                    // A port was published but nothing is listening. Track
+                    // consecutive failures of the same port before deleting
+                    // the file: a server between bind and listen must not
+                    // lose its freshly written port file.
+                    if (portText == failedPortText_) {
+                        ++samePortFailureCount_;
+                    } else {
+                        failedPortText_ = portText;
+                        samePortFailureCount_ = 1;
+                    }
+                    if (samePortFailureCount_ >= 3 &&
+                        readTrimmedFile(portPath) == portText &&
+                        DeleteFileW(portPath.c_str())) {
+                        if (!trySpawnServer()) return false;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+                    continue;
                 }
             }
-            fclose(file);
         }
-        if (!portText.empty()) break;
-        // Launch the server at most once per connect attempt; repeated
-        // CreateProcess calls just spawn duplicate servers.
-        if (!serverStartAttempted) {
-            startServer();
-            serverStartAttempted = true;
+
+        // Unparsable port file: drop it so the next attempt restarts cleanly.
+        if (DeleteFileW(portPath.c_str())) {
+            if (!trySpawnServer()) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        } else {
+            // Undeletable garbage will parse the same way every time.
+            return false;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(150));
     }
-    if (portText.empty()) return false;
+    return false;
+}
 
-    // Parse defensively: a corrupt or partially written port file must not
-    // crash the TSF keyboard thread (std::stoi would throw).
-    errno = 0;
-    wchar_t* end = nullptr;
-    long parsedPort = std::wcstol(portText.c_str(), &end, 10);
-    if (errno != 0 || end == portText.c_str()) return false;
-    while (end && std::iswspace(*end)) ++end;
-    if (!end || *end != L'\0') return false;
-    if (parsedPort <= 0 || parsedPort > 65535) return false;
-    int port = static_cast<int>(parsedPort);
-
+SOCKET HazkeyClient::tryConnect(int port) {
     SOCKET socket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (socket == INVALID_SOCKET) return false;
+    if (socket == INVALID_SOCKET) return INVALID_SOCKET;
     sockaddr_in address = {};
     address.sin_family = AF_INET;
     address.sin_port = htons(static_cast<u_short>(port));
     address.sin_addr.s_addr = inet_addr("127.0.0.1");
     if (::connect(socket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == SOCKET_ERROR) {
         closesocket(socket);
-        return false;
+        return INVALID_SOCKET;
     }
 
     int timeout = 5000;
     setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
     setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-
-    socket_ = socket;
-    return true;
+    return socket;
 }
 
 bool HazkeyClient::ensureConnected() {
@@ -181,9 +234,9 @@ bool HazkeyClient::transact(const std::string& request, Response& response) {
     std::lock_guard<std::mutex> lock(mutex_);
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (!ensureConnected()) {
-            reset();
-            // Nothing was transmitted, so resending is safe.
-            continue;
+            // A second connectToServer right after a failed one cannot
+            // succeed faster; leave the retry for send/recv failures only.
+            return false;
         }
 
         uint32_t length = htonl(static_cast<uint32_t>(request.size()));

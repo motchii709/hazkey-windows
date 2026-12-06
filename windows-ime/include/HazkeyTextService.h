@@ -98,6 +98,10 @@ private:
     static bool isShiftKey(WPARAM wParam);
     static bool ctrlHeld();
     static bool shiftHeld();
+    static bool altHeld();
+    // Maps the top-row digit VKs to candidate indexes 0-9 ('1'->0 ... '0'->9),
+    // mirroring upstream defaultSelectionKeys; -1 otherwise.
+    static int digitIndexForKey(WPARAM wParam);
     // Maps VK_F6..VK_F10 to GetComposingString CharType (0-4), -1 otherwise.
     static int conversionCharTypeForKey(WPARAM wParam);
     // Maps 'U','I','O','P','T' to CharType (0-4); caller checks Ctrl is held.

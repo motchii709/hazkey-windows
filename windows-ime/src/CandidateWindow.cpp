@@ -9,6 +9,10 @@ constexpr const wchar_t* kWindowClass = L"HazkeyCandidateWindow";
 constexpr int kItemHeight = 26;
 constexpr int kFooterHeight = 22;
 constexpr int kPadding = 6;
+constexpr int kLabelWidth = 16;
+// Upstream defaultSelectionKeys has 10 entries; labels are shown only while
+// every visible row maps to one of them.
+constexpr int kMaxLabeledRows = 10;
 
 bool classRegistered = false;
 }  // namespace
@@ -78,23 +82,40 @@ LRESULT CALLBACK CandidateWindow::windowProc(HWND hwnd, UINT message,
             HFONT oldFont = nullptr;
             if (window.font_) oldFont = static_cast<HFONT>(SelectObject(dc, window.font_));
             const int pageStart = window.pageStart();
-            const int pageEnd = std::min(pageStart + window.effectivePageSize(),
+            const int pageSize = window.effectivePageSize();
+            const bool showLabels = pageSize <= kMaxLabeledRows;
+            const int pageEnd = std::min(pageStart + pageSize,
                                          static_cast<int>(window.items_.size()));
             for (int i = pageStart; i < pageEnd; ++i) {
                 const int row = i - pageStart;
-                RECT item = {client.left + kPadding,
+                RECT item = {client.left + kPadding + (showLabels ? kLabelWidth : 0),
                              client.top + kPadding + row * kItemHeight,
                              client.right - kPadding,
                              client.top + kPadding + (row + 1) * kItemHeight};
-                if (i == window.selected_) {
+                const bool isSelected = (i == window.selected_);
+                if (isSelected) {
+                    RECT rowRect = {client.left + kPadding,
+                                    item.top, client.right - kPadding, item.bottom};
                     HBRUSH highlight = CreateSolidBrush(RGB(0, 96, 200));
-                    FillRect(dc, &item, highlight);
+                    FillRect(dc, &rowRect, highlight);
                     DeleteObject(highlight);
                     SetTextColor(dc, RGB(255, 255, 255));
                 } else {
                     SetTextColor(dc, RGB(32, 32, 32));
                 }
                 SetBkMode(dc, TRANSPARENT);
+                if (showLabels) {
+                    // Selection-key label, like the fcitx5 classic UI.
+                    const wchar_t label =
+                        row < 9 ? static_cast<wchar_t>(L'1' + row) : L'0';
+                    RECT labelRect = {client.left + kPadding, item.top,
+                                      client.left + kPadding + kLabelWidth,
+                                      item.bottom};
+                    SetTextColor(dc, isSelected ? RGB(255, 255, 255) : RGB(96, 96, 96));
+                    DrawTextW(dc, &label, 1, &labelRect,
+                              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                    SetTextColor(dc, isSelected ? RGB(255, 255, 255) : RGB(32, 32, 32));
+                }
                 DrawTextW(dc, window.items_[static_cast<size_t>(i)].c_str(), -1, &item,
                           DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             }
@@ -173,11 +194,12 @@ void CandidateWindow::show(const std::vector<std::wstring>& items, int selected,
     const int pageStart = this->pageStart();
     const int pageEnd = std::min(pageStart + effectivePageSize(),
                                  static_cast<int>(items_.size()));
+    const int gutter = effectivePageSize() <= kMaxLabeledRows ? kLabelWidth : 0;
     for (int i = pageStart; i < pageEnd; ++i) {
         SIZE size = {};
         GetTextExtentPoint32W(dc, items_[static_cast<size_t>(i)].c_str(),
                               static_cast<int>(items_[static_cast<size_t>(i)].size()), &size);
-        width = std::max(width, static_cast<int>(size.cx) + kPadding * 2 + 8);
+        width = std::max(width, static_cast<int>(size.cx) + kPadding * 2 + gutter + 8);
     }
     if (oldFont) SelectObject(dc, oldFont);
     ReleaseDC(hwnd_, dc);

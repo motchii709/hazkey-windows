@@ -2,6 +2,7 @@
 #include <msctf.h>
 #include <wrl/client.h>
 
+#include <atomic>
 #include <cwchar>
 
 #include "CandidateWindow.h"
@@ -13,8 +14,22 @@ namespace {
 
 constexpr LANGID kJapanese = 0x0411;
 
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved);
+
+// Number of outstanding LockServer(TRUE) calls; the DLL must stay loaded
+// while it is non-zero.
+std::atomic<long> g_serverLockCount{0};
+
+// Number of live HazkeyTextService instances.
+std::atomic<long> g_liveTextServices{0};
+
 class HazkeyClassFactory final : public IClassFactory {
 public:
+    static HazkeyClassFactory& instance() {
+        static HazkeyClassFactory factory;
+        return factory;
+    }
+
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (riid == IID_IUnknown || riid == IID_IClassFactory) {
             *ppv = static_cast<IClassFactory*>(this);
@@ -24,8 +39,15 @@ public:
         *ppv = nullptr;
         return E_NOINTERFACE;
     }
-    STDMETHODIMP_(ULONG) AddRef() override { return 2; }
-    STDMETHODIMP_(ULONG) Release() override { return 1; }
+    STDMETHODIMP_(ULONG) AddRef() override {
+        return refCount_.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
+    STDMETHODIMP_(ULONG) Release() override {
+        // The singleton is never destroyed; the count may reach zero between
+        // uses, which is fine because DllGetClassObject hands out the same
+        // static instance.
+        return refCount_.fetch_sub(1, std::memory_order_relaxed) - 1;
+    }
     STDMETHODIMP CreateInstance(IUnknown* outer, REFIID riid, void** ppv) override {
         if (outer) return CLASS_E_NOAGGREGATION;
         auto* service = new hazkey_win::HazkeyTextService();
@@ -33,7 +55,26 @@ public:
         service->Release();
         return hr;
     }
-    STDMETHODIMP LockServer(BOOL) override { return S_OK; }
+    STDMETHODIMP LockServer(BOOL lock) override {
+        if (lock) {
+            g_serverLockCount.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            g_serverLockCount.fetch_sub(1, std::memory_order_relaxed);
+        }
+        return S_OK;
+    }
+
+    // S_OK only when no client holds a factory/interface reference (beyond
+    // the static instance itself), no text service instance is alive, and
+    // the server is not locked.
+    static bool canUnload() {
+        return g_serverLockCount.load(std::memory_order_relaxed) <= 0 &&
+               g_liveTextServices.load(std::memory_order_relaxed) <= 0 &&
+               instance().refCount_.load(std::memory_order_relaxed) <= 1;
+    }
+
+private:
+    std::atomic<ULONG> refCount_{1};
 };
 
 std::wstring moduleDirectory() {
@@ -70,14 +111,19 @@ STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, LPVOID* ppv) {
     if (rclsid != hazkey_win::CLSID_HazkeyTextService) {
         return CLASS_E_CLASSNOTAVAILABLE;
     }
-    auto* factory = new HazkeyClassFactory();
-    HRESULT hr = factory->QueryInterface(riid, ppv);
-    factory->Release();
-    return hr;
+    return HazkeyClassFactory::instance().QueryInterface(riid, ppv);
 }
 
+namespace hazkey_win {
+
+void noteTextServiceInstance(int delta) {
+    g_liveTextServices.fetch_add(delta, std::memory_order_relaxed);
+}
+
+}  // namespace hazkey_win
+
 STDAPI DllCanUnloadNow() {
-    return S_OK;
+    return HazkeyClassFactory::canUnload() ? S_OK : S_FALSE;
 }
 
 STDAPI DllRegisterServer() {

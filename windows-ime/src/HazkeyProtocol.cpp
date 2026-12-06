@@ -282,9 +282,11 @@ Response decodeResponse(const std::string& bytes) {
                             if (!cr.readTag(ff, fw)) break;
                             std::string text;
                             if (ff == 1 && fw == 2 && cr.readBytes(text)) {
-                                candidate.text = fromUtf8(text);
+                                // Keep the raw UTF-8; consumers convert with
+                                // fromUtf8 (candidate.text is std::string).
+                                candidate.text = text;
                             } else if (ff == 2 && fw == 2 && cr.readBytes(text)) {
-                                candidate.subHiragana = fromUtf8(text);
+                                candidate.subHiragana = text;
                             } else {
                                 cr.skip(fw);
                             }
@@ -293,7 +295,7 @@ Response decodeResponse(const std::string& bytes) {
                     } else if (cf == 2 && cw == 2) {
                         std::string value2;
                         if (candidates.readBytes(value2)) {
-                            response.candidates.liveText = fromUtf8(value2);
+                            response.candidates.liveText = value2;
                         }
                     } else if (cf == 3 && cw == 0) {
                         uint64_t v = 0;
@@ -328,6 +330,22 @@ Response decodeResponse(const std::string& bytes) {
                     if (tf == 1) response.textWithCursor.beforeCursor = fromUtf8(text);
                     else if (tf == 2) response.textWithCursor.onCursor = fromUtf8(text);
                     else if (tf == 3) response.textWithCursor.afterCursor = fromUtf8(text);
+                }
+                break;
+            }
+            case 6: {
+                // CurrentInputModeInfo { InputMode input_mode = 1; }
+                // DIRECT = 1 per protocol/commands.proto.
+                std::string value;
+                if (!reader.readBytes(value)) break;
+                response.hasInputMode = true;
+                Reader mode(value);
+                uint32_t mf = 0;
+                uint32_t mw = 0;
+                uint64_t mv = 0;
+                if (mode.readTag(mf, mw) && mf == 1 && mw == 0 &&
+                    mode.readVarint(mv)) {
+                    response.inputModeIsDirect = (mv == 1);
                 }
                 break;
             }

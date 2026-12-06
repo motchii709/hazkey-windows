@@ -177,7 +177,7 @@ void CandidateWindow::show(const std::vector<std::wstring>& items, int selected,
         SIZE size = {};
         GetTextExtentPoint32W(dc, items_[static_cast<size_t>(i)].c_str(),
                               static_cast<int>(items_[static_cast<size_t>(i)].size()), &size);
-        width = std::max(width, size.cx + kPadding * 2 + 8);
+        width = std::max(width, static_cast<int>(size.cx) + kPadding * 2 + 8);
     }
     if (oldFont) SelectObject(dc, oldFont);
     ReleaseDC(hwnd_, dc);
@@ -187,15 +187,17 @@ void CandidateWindow::show(const std::vector<std::wstring>& items, int selected,
                  (pageCount() > 1 ? kFooterHeight : 0);
     RECT workArea = {};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
-    width = std::min(width, workArea.right - workArea.left);
-    height = std::min(height, workArea.bottom - workArea.top);
+    width = std::min(width, static_cast<int>(workArea.right - workArea.left));
+    height = std::min(height, static_cast<int>(workArea.bottom - workArea.top));
 
     int x = anchor.right;
     if (x + width > workArea.right) x = anchor.left - width;
-    x = std::clamp(x, workArea.left, workArea.right - width);
+    x = std::clamp(x, static_cast<int>(workArea.left),
+                   static_cast<int>(workArea.right) - width);
     int y = anchor.bottom;
     if (y + height > workArea.bottom) y = anchor.top - height;
-    y = std::clamp(y, workArea.top, workArea.bottom - height);
+    y = std::clamp(y, static_cast<int>(workArea.top),
+                   static_cast<int>(workArea.bottom) - height);
 
     SetWindowPos(hwnd_, HWND_TOPMOST, x, y, width, height,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);

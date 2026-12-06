@@ -10,7 +10,7 @@
 | --- | --- |
 | `hazkey-server/` | Swift 製の変換エンジン (AzooKeyKanaKanjiConverter)。Windows では AF_UNIX の代わりに 127.0.0.1 の TCP を使用 |
 | `windows-ime/` | TSF の `ITfTextInputProcessorEx` 実装。ローマ字入力・変換・候補選択・コミットを行う |
-| `hazkey-settings/` | 元の Qt 設定アプリ (未 port。現状は Linux 用のまま) |
+| `hazkey-settings/` | Qt 設定アプリ。Windows 版も `.github/workflows/build-windows.yml` の `settings` ジョブでビルドされます |
 | `windows-build/` | Windows 用 CMake エントリポイント |
 | `.github/workflows/build-windows.yml` | GitHub Actions による Windows ビルド |
 
@@ -76,14 +76,15 @@ CPU 上の通常変換は利用できます。
 | 英数字 | ローマ字を入力し、ひらがなの先読み表示を行う |
 | スペース | 候補ウィンドウを開く |
 | ↑ / ↓ | 候補を選択 |
+| ← / → | 変換中のカーソルを移動 |
 | Enter | 選択中の候補を確定 (候補が無い場合は変換せず確定) |
 | Escape | 変換をキャンセル |
 | Backspace / Delete | 入力文字を削除 |
 
 ## 既知の制限
 
-- `hazkey-settings` (Qt 設定アプリ) はまだ Windows 化していません。
-  設定は `%APPDATA%\hazkey\config.json` を直接編集してください。
+- `hazkey-settings` (Qt 設定アプリ) の Windows 版は CI でビルドされますが、
+  移植は進行中です。設定は当面 `%APPDATA%\hazkey\config.json` を直接編集してください。
 - サーバーは 1 クライアント同時接続のみ対応しています。TSF DLL はアプリ別プロセスに
   読み込まれるため、別アプリに切り替わると接続が入れ替わります。次回入力時に
   自動再接続するため実用上は動作しますが、マルチプロセス同時入力は非対応です。

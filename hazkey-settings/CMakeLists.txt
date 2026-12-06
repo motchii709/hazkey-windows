@@ -139,7 +139,7 @@ target_include_directories(hazkey-settings PRIVATE
 target_link_libraries(hazkey-settings PRIVATE
     Qt6::Widgets
     Qt6::Network
-    protobuf::libprotobuf-lite
+    protobuf::libprotobuf
 )
 
 include(GNUInstallDirs)

@@ -47,7 +47,7 @@ func readData(from fd: Int32, count: Int) throws -> Data {
 
         while bytesRead < count {
             #if os(Windows)
-            let socket = SOCKET(bitPattern: UInt(fd))
+            let socket = SOCKET(bitPattern: Int64(fd))
             let n = recv(socket, baseAddress.advanced(by: bytesRead), Int32(count - bytesRead), 0)
             #else
             let n = read(fd, baseAddress.advanced(by: bytesRead), count - bytesRead)
@@ -83,7 +83,7 @@ func writeData(to fd: Int32, data: Data) throws {
 
         while bytesWritten < data.count {
             #if os(Windows)
-            let socket = SOCKET(bitPattern: UInt(fd))
+            let socket = SOCKET(bitPattern: Int64(fd))
             let n = send(socket, baseAddress.advanced(by: bytesWritten), Int32(data.count - bytesWritten), 0)
             #else
             let n = write(fd, baseAddress.advanced(by: bytesWritten), data.count - bytesWritten)

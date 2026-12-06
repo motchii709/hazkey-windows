@@ -314,11 +314,11 @@ class SocketManager {
     }
 
     private func asSocket(_ fd: Int32) -> SOCKET {
-        SOCKET(bitPattern: UInt(fd))
+        SOCKET(bitPattern: Int64(fd))
     }
 
     private func asFd(_ socket: SOCKET) -> Int32 {
-        Int32(bitPattern: UInt(socket))
+        Int32(truncatingIfNeeded: socket)
     }
 
     func setupSocket() throws {
@@ -328,7 +328,7 @@ class SocketManager {
         }
         wsaInitialized = true
 
-        let rawSocket = socket(AF_INET, Int32(SOCK_STREAM.rawValue), IPPROTO_TCP)
+        let rawSocket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP.rawValue)
         serverFd = asFd(rawSocket)
         guard serverFd != -1 else {
             throw socketError("Failed to create socket")
@@ -361,7 +361,7 @@ class SocketManager {
             throw socketError("getsockname failed")
         }
         let port = UInt16(bigEndian: boundAddr.sin_port)
-        try String(port).write(toFile: socketPath, encoding: .utf8)
+        try String(port).write(toFile: socketPath, atomically: true, encoding: .utf8)
         NSLog("hazkey-server listening on 127.0.0.1:\(port)")
 
         guard listen(asSocket(serverFd), 10) == 0 else {

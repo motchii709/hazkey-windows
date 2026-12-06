@@ -36,7 +36,7 @@ IME 側は `libprotobuf` 依存を避けるため、必要なメッセージだ�
 
 GitHub Actions の `Build (Windows)` ワークフローが `windows-2022` ランナーで次を実行します。
 
-1. Swift 6.2 ツールチェーンをインストール
+1. Swift 6.4.3 ツールチェーンをインストール
 2. `cmake -S windows-build -B D:\hazkey-build -G "Visual Studio 17 2022" -A x64`
 3. `cmake --build ... --config Release`
 4. `cmake --install ... --config Release`

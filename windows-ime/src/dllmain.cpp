@@ -10,11 +10,11 @@
 
 using Microsoft::WRL::ComPtr;
 
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved);
+
 namespace {
 
 constexpr LANGID kJapanese = 0x0411;
-
-BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved);
 
 // Number of outstanding LockServer(TRUE) calls; the DLL must stay loaded
 // while it is non-zero.

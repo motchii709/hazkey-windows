@@ -19,30 +19,19 @@ jobs:
           submodules: recursive
 
       - name: Install Swift toolchain
-        shell: pwsh
-        run: |
-          winget install --id Swift.Toolchain -e --accept-source-agreements --accept-package-agreements
-          $roots = @(
-            "$env:ProgramFiles\Swift\Toolchains",
-            "${env:ProgramFiles(x86)}\Swift\Toolchains",
-            "$env:LOCALAPPDATA\Programs\Swift\Toolchains"
-          )
-          $swift = $null
-          foreach ($root in $roots) {
-            if (Test-Path $root) {
-              $swift = Get-ChildItem -Path $root -Recurse -Filter swift.exe -File -ErrorAction SilentlyContinue | Select-Object -First 1
-              if ($swift) { break }
-            }
-          }
-          if (-not $swift) { throw "swift.exe not found" }
-          "Swift: $($swift.FullName)"
-          Add-Content -Path $env:GITHUB_PATH -Value $swift.Directory.FullName
-          swift --version
+        uses: compnerd/gha-setup-swift@main
+        with:
+          source: swift.org
+          swift-version: swift-6.2-release
+          swift-build: 6.2-RELEASE
+          build_arch: amd64
+          update-sdk-modules: true
+          cache: true
 
       - name: Configure
         shell: pwsh
         run: |
-          cmake -S windows-build -B build-server -G Ninja `
+          cmake -S windows-build -B build-server -G "Visual Studio 17 2022" -A x64 `
             -DCMAKE_BUILD_TYPE=Release `
             -DHAZKEY_SERVER_ENABLE_ZENZAI=OFF `
             -DHAZKEY_SERVER_INSTALL_DICTIONARY=OFF `

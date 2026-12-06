@@ -95,10 +95,17 @@ void AiTabController::saveToConfig() {
 }
 
 void AiTabController::onDownloadZenzaiModel() {
+#ifdef _WIN32
+    QString dataHome = qEnvironmentVariable("LOCALAPPDATA");
+    if (dataHome.isEmpty()) {
+        dataHome = QDir::homePath() + "/AppData/Local";
+    }
+#else
     QString dataHome = qEnvironmentVariable("XDG_DATA_HOME");
     if (dataHome.isEmpty()) {
         dataHome = QDir::homePath() + "/.local/share";
     }
+#endif
 
     QString zenzaiDir = dataHome + "/hazkey/zenzai";
     zenzaiModelPath_ = zenzaiDir + "/zenzai.gguf";

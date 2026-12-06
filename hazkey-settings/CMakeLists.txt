@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.21)
 
+if(POLICY CMP0091)
+    cmake_policy(SET CMP0091 NEW)
+endif()
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
     message(FATAL_ERROR
         "In-source builds are not allowed. "
@@ -18,6 +23,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets LinguistTools Network)
+set(Protobuf_USE_STATIC_LIBS OFF)
 find_package(Protobuf REQUIRED)
 
 set(TS_FILES hazkey-settings_ja_JP.ts)
@@ -62,6 +68,9 @@ set(PROJECT_SOURCES
 
 qt_add_executable(hazkey-settings ${PROJECT_SOURCES}
     hazkey-icon.qrc)
+if(WIN32)
+    set_target_properties(hazkey-settings PROPERTIES WIN32_EXECUTABLE TRUE)
+endif()
 qt_create_translation(QM_FILES ${PROJECT_SOURCES} ${TS_FILES})
 
 foreach(_qm ${QM_FILES})
@@ -123,13 +132,12 @@ endif()
 target_include_directories(hazkey-settings PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${Protobuf_INCLUDE_DIRS}
 )
 
 target_link_libraries(hazkey-settings PRIVATE
     Qt6::Widgets
     Qt6::Network
-    ${Protobuf_LITE_LIBRARIES}
+    protobuf::libprotobuf-lite
 )
 
 include(GNUInstallDirs)

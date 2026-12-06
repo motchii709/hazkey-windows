@@ -2,6 +2,7 @@
 
 #ifdef _WIN32
 #include <winsock2.h>
+#include <windows.h>
 #include <ws2tcpip.h>
 #pragma comment(lib, "Ws2_32.lib")
 #else
@@ -65,9 +66,12 @@ std::string ServerConnector::getSocketPath() {
 #ifdef _WIN32
     wchar_t buffer[MAX_PATH] = {};
     DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", buffer, MAX_PATH);
-    std::wstring root = (length > 0 && length < MAX_PATH)
-                            ? std::wstring(buffer)
-                            : std::wstring(L".");
+    std::wstring root;
+    if (length > 0 && length < MAX_PATH) {
+        root = buffer;
+    } else {
+        root = QDir::homePath().toStdWString() + L"\\AppData\\Local";
+    }
     std::wstring path = root + L"\\hazkey\\runtime\\hazkey-server.port";
     int size = WideCharToMultiByte(CP_UTF8, 0, path.c_str(), -1, nullptr, 0,
                                    nullptr, nullptr);
@@ -130,7 +134,9 @@ intptr_t ServerConnector::createConnection() {
     if (!ensureWsa()) return -1;
     for (int attempt = 0; attempt < MAX_RETRIES; ++attempt) {
         std::string portText;
-        FILE* file = _wfopen(utf8ToWide(getSocketPath()).c_str(), L"rt");
+        const std::string portPath = getSocketPath();
+        if (portPath.empty()) return -1;
+        FILE* file = _wfopen(utf8ToWide(portPath).c_str(), L"rt");
         if (file) {
             char buffer[32] = {};
             if (fgets(buffer, sizeof(buffer), file)) portText = buffer;

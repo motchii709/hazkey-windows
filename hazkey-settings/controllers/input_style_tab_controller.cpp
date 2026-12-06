@@ -2,6 +2,7 @@
 
 #include <QColor>
 #include <QComboBox>
+#include <QDir>
 #include <QLayoutItem>
 #include <QLineEdit>
 #include <QListWidget>
@@ -899,10 +900,10 @@ QString InputStyleTabController::translateTableName(const QString& tableName,
 
 void InputStyleTabController::updateNoteTextPlaceholders() {
     if (!context_.currentConfig) return;
-    QString xdgConfigHome =
-        QString::fromStdString(context_.currentConfig->xdg_config_home_path());
+    QString xdgConfigHome = QDir::toNativeSeparators(
+        QString::fromStdString(context_.currentConfig->xdg_config_home_path()));
     if (!xdgConfigHome.isEmpty()) {
-        if (xdgConfigHome.endsWith('/')) {
+        if (xdgConfigHome.endsWith('/') || xdgConfigHome.endsWith('\\')) {
             xdgConfigHome.chop(1);
         }
 
